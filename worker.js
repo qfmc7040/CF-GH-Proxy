@@ -6,6 +6,10 @@
 const CONFIG = {
     PREFIX: '/',
     CACHE_TTL: 604800,
+    // 可变 ref（分支名、HEAD、短 sha 等）的 raw 路径只做短缓存：分支头随时会前进，
+    // 7 天的边缘缓存会把旧文件锁死在 CDN 上。不可变 ref（40 位 sha、v1.2.3 形式的
+    // tag）与大文件/archive 仍按 CACHE_TTL。
+    MUTABLE_REF_TTL: 300,
     // 超过此大小不写边缘缓存。响应体 tee 的两支共享背压，写缓存那一支慢会
     // 拖住发给客户端的那一支，大文件下载会因此被限速（实测尤以 Release 资产明显）。
     CACHE_MAX_SIZE: 32 * 1024 * 1024,
@@ -32,13 +36,20 @@ const CONFIG = {
     ARTIFACT_DOWNLOAD_ENABLED: true,
 }
 
+// 缓存语义版本号：改缓存语义时 +1，可让旧条目立即失效。
+// buildCacheKey 把它拼进缓存键最前面，升级后旧键不再命中，旧条目靠 TTL 自然过期。
+const CACHE_VERSION = 2
+
 const GITHUB_PATTERNS = [
     /^(?:https?:\/\/)?github\.com\/.+?\/.+?\/(?:releases|archive|tags|info|git-)\/.*$/i,
     /^(?:https?:\/\/)?github\.com\/.+?\/.+?\/(?:blob|raw)\/.*$/i,
+    // 仓库文件树页面与裸仓库页面：原样反代 HTML，不加跳转、不改写页面里的绝对链接。
+    /^(?:https?:\/\/)?github\.com\/.+?\/.+?\/tree(?:\/.*)?$/i,
+    /^(?:https?:\/\/)?github\.com\/[^/?#]+\/[^/?#]+\/?(?:\?.*)?$/i,
     /^(?:https?:\/\/)?raw\.(?:githubusercontent|github)\.com\/.+?\/.+?\/.+?\/.+$/i,
     /^(?:https?:\/\/)?gist\.(?:githubusercontent|github)\.com\/.+?\/.+?\/.+$/i,
     /^(?:https?:\/\/)?api\.github\.com\/.*$/i,
-    /^(?:https?:\/\/)?codeload\.github\.com\/.+?\/.+?\/(?:tar\.gz|zip|legacy\..*)$/i,
+    /^(?:https?:\/\/)?codeload\.github\.com\/.+?\/.+?\/(?:tar\.gz|zip|legacy\.[^/?#]+)(?:\/.*)?$/i,
     /^(?:https?:\/\/)?objects\.githubusercontent\.com\/.*$/i,
     /^(?:https?:\/\/)?github\.githubassets\.com\/.*$/i,
     /^(?:https?:\/\/)?(?:copilot|actions)\.githubusercontent\.com\/.*$/i,
@@ -208,7 +219,7 @@ function sliceCachedResponse(cached, range) {
 }
 
 // 缓存命中且是完整对象时直接切出 206；返回 null 表示应回源。
-function serveRangeFromCache(req, cached, dynamicCors) {
+function serveRangeFromCache(req, cached, dynamicCors, cacheTtl) {
     // 301/302 也会被写进缓存，它们的 body 是空的，不能切片。
     if (cached.status !== 200 || !cached.body) return null
     // 压缩过的字节偏移和客户端语义不一致，宁可回源。
@@ -221,6 +232,8 @@ function serveRangeFromCache(req, cached, dynamicCors) {
 
     const buildHitHeaders = () => {
         const headers = new Headers(cached.headers)
+        // 可变 ref 的短 TTL 在切片命中时同样生效。
+        if (cacheTtl > 0) headers.set('cache-control', `public, max-age=${cacheTtl}`)
         headers.set('x-cache-status', 'HIT')
         applyCommonHeaders(headers)
         for (const [k, v] of Object.entries(dynamicCors)) headers.set(k, v)
@@ -360,6 +373,41 @@ async function fetchHandler(e) {
     })
 }
 
+const RAW_HOSTNAMES = new Set(['raw.githubusercontent.com', 'raw.github.com'])
+
+// 40 位十六进制 sha 与形如 v1.2.3 的 tag 指向固定内容，视为不可变 ref；
+// 分支名、HEAD、短 sha 等都会随仓库推进而变化，视为可变 ref。
+function isMutableRef(ref) {
+    if (!ref) return false
+    if (/^[0-9a-f]{40}$/i.test(ref)) return false
+    if (/^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/i.test(ref)) return false
+    return true
+}
+
+// raw.githubusercontent.com/{owner}/{repo}/{ref}/{path} 的 ref 段（第三段）；
+// 不是 raw 路径或段数不足（没有 ref）时返回 null。
+// 注意：带斜杠的分支名会被解析成多段，此时第三段本身也是可变值，判定方向仍然正确。
+function rawRefOf(urlObj) {
+    if (!urlObj || !RAW_HOSTNAMES.has(urlObj.hostname.toLowerCase())) return null
+    const segments = urlObj.pathname.split('/').filter(Boolean)
+    if (segments.length < 3) return null
+    return segments[2]
+}
+
+function isMutableRawUrl(urlObj) {
+    const ref = rawRefOf(urlObj)
+    if (ref === null) return false
+    return isMutableRef(ref)
+}
+
+// 调用方要求强刷：浏览器 Ctrl+R 带 no-cache，部分客户端用 no-store 或 Pragma。
+function requestsStrongRefresh(req) {
+    const cacheControl = (req.headers.get('cache-control') || '').toLowerCase()
+    const pragma = (req.headers.get('pragma') || '').toLowerCase()
+    return cacheControl.includes('no-cache') || cacheControl.includes('no-store') ||
+        pragma.includes('no-cache')
+}
+
 async function proxyRequest(e, req, pathname) {
     try {
         // 用完整 href 还原目标 URL：避免 pathname 解码签名参数中的斜杠，query 原样转发。
@@ -371,6 +419,13 @@ async function proxyRequest(e, req, pathname) {
 
         const isApiTarget = urlObj.hostname.toLowerCase() === 'api.github.com'
         const cacheable = !isApiTarget
+        // 可变 ref 的 raw 路径（分支名/HEAD/短 sha）单独一套缓存策略：短 TTL，且
+        // 调用方要求强刷时直接回源。不可变 ref 与大文件/archive 仍用 CACHE_TTL。
+        const mutableRawTarget = cacheable && isMutableRawUrl(urlObj)
+        const cacheTtl = mutableRawTarget ? CONFIG.MUTABLE_REF_TTL : CONFIG.CACHE_TTL
+        // 只有可变 ref 的 raw 路径允许 no-cache 穿透：其他静态路径即使带 no-cache
+        // 也继续命中缓存，避免被当成无限消耗回源额度的手段。
+        const bypassCache = mutableRawTarget && requestsStrongRefresh(req)
         // 调用方自带 Authorization 时不读也不写 API 缓存：同一个 URL 对不同身份
         // 可能返回不同数据，缓存里只放用部署方 Token 取到的结果。
         const apiCacheable = isApiTarget && req.method === 'GET' &&
@@ -388,11 +443,11 @@ async function proxyRequest(e, req, pathname) {
         const isRangeRequest = !!req.headers.get('range')
         const rangeCacheEnabled = CONFIG.RANGE_CACHE_ENABLED !== false
 
-        if ((cacheable || apiCacheable) && req.method === 'GET' && (!isRangeRequest || rangeCacheEnabled)) {
+        if ((cacheable || apiCacheable) && req.method === 'GET' && (!isRangeRequest || rangeCacheEnabled) && !bypassCache) {
             const cached = await cache.match(cacheKey)
             if (cached) {
                 if (isRangeRequest) {
-                    const rangeHit = serveRangeFromCache(req, cached, dynamicCors)
+                    const rangeHit = serveRangeFromCache(req, cached, dynamicCors, mutableRawTarget ? CONFIG.MUTABLE_REF_TTL : 0)
                     if (rangeHit) return rangeHit
                 } else {
                     const clientEtag = req.headers.get('if-none-match')
@@ -408,6 +463,8 @@ async function proxyRequest(e, req, pathname) {
                     // 旧版本部署（或误判分支）写进去的长 max-age 会把这个键锁死很久，
                     // 与 API_CACHE_TTL 的 60 秒语义冲突。
                     if (isApiTarget) hitHeaders.set('cache-control', `public, max-age=${CONFIG.API_CACHE_TTL}`)
+                    // 可变 ref 命中时也按当前配置重写：条目里可能存着旧版本写下的长 max-age。
+                    else if (mutableRawTarget) hitHeaders.set('cache-control', `public, max-age=${CONFIG.MUTABLE_REF_TTL}`)
                     hitHeaders.set('x-cache-status', 'HIT')
                     applyCommonHeaders(hitHeaders)
                     for (const [k, v] of Object.entries(dynamicCors)) hitHeaders.set(k, v)
@@ -464,7 +521,7 @@ async function proxyRequest(e, req, pathname) {
             body: req.body,
             cf: { 
                 cacheEverything: false,
-                cacheTtlByStatus: { "200-299": CONFIG.CACHE_TTL } 
+                cacheTtlByStatus: { "200-299": cacheTtl } 
             }
         }, 0, trail)
         const finalUrl = trail.finalUrl
@@ -573,8 +630,8 @@ async function proxyRequest(e, req, pathname) {
 
             const shouldCache = contentLength > 0 && contentLength <= CONFIG.CACHE_MAX_SIZE
             if (shouldCache && response.body) {
-                finalHeaders.set('Cache-Control', `public, max-age=${CONFIG.CACHE_TTL}`)
-                finalHeaders.set('x-cache-status', 'MISS')
+                finalHeaders.set('Cache-Control', `public, max-age=${cacheTtl}`)
+                finalHeaders.set('x-cache-status', bypassCache ? 'MISS-REFRESH' : 'MISS')
                 
                 try {
                     const [forClient, forCache] = response.body.tee()
@@ -618,6 +675,13 @@ async function proxyRequest(e, req, pathname) {
     }
 }
 
+// 缓存键统一带上 CACHE_VERSION：版本号放在键的最前面，改缓存语义时 +1 即可让
+// 全部旧键立即失效。原始 host 与 path/query 原样保留，不做二次编码。
+function cacheKeyRequest(url) {
+    const rest = url.href.slice(url.origin.length)
+    return new Request(`https://cache.key.v${CACHE_VERSION}/${url.host}${rest}`, { method: 'GET' })
+}
+
 function buildCacheKey(pathname) {
     try {
         const url = newUrl(pathname)
@@ -643,7 +707,7 @@ function buildCacheKey(pathname) {
             cleanUrl.search = '' 
             cleanUrl.hash = ''
             cleanUrl.hostname = cleanUrl.hostname.toLowerCase()
-            return new Request(cleanUrl.href, { method: 'GET' })
+            return cacheKeyRequest(cleanUrl)
         }
 
         const NO_SIMPLIFY = [
@@ -656,7 +720,7 @@ function buildCacheKey(pathname) {
         if (isNoSimplify) {
             const cleanUrl = new URL(url.href)
             cleanUrl.hostname = cleanUrl.hostname.toLowerCase()
-            return new Request(cleanUrl.href, { method: 'GET' })
+            return cacheKeyRequest(cleanUrl)
         }
 
         const cleanUrl = new URL(url.href)
@@ -679,9 +743,9 @@ function buildCacheKey(pathname) {
         
         cleanUrl.search = newParams.toString()
         
-        return new Request(cleanUrl.href, { method: 'GET' })
+        return cacheKeyRequest(cleanUrl)
     } catch { 
-        return new Request(`https://fallback.invalid/${pathname}`, { method: 'GET' }) 
+        return new Request(`https://fallback.v${CACHE_VERSION}.invalid/${pathname}`, { method: 'GET' }) 
     }
 }
 
