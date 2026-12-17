@@ -1021,19 +1021,11 @@ function releaseModeClient() {
 
         var bodyText = String(item.body || '').trim();
         if (bodyText) {
-            var body = el('div', 'release-body clamped', bodyText);
+            var body = el('div', 'release-body', bodyText);
+            body.tabIndex = 0;
+            body.setAttribute('role', 'region');
+            body.setAttribute('aria-label', 'Release 简介');
             wrap.appendChild(body);
-            if (bodyText.length > 400) {
-                var actions = el('div', 'release-actions');
-                var expand = el('button', 'release-toggle', '展开全部');
-                expand.type = 'button';
-                expand.addEventListener('click', function () {
-                    var clamped = body.classList.toggle('clamped');
-                    expand.textContent = clamped ? '展开全部' : '收起';
-                });
-                actions.appendChild(expand);
-                wrap.appendChild(actions);
-            }
         }
 
         var assets = (Array.isArray(item.assets) ? item.assets : []).filter(function (asset) {
@@ -1270,9 +1262,149 @@ function releaseModeClient() {
     };
 }
 
-const THEME_BOOT_JS = "(function(){var k='gh_proxy_theme',r=document.documentElement,t='dark';try{var p=localStorage.getItem(k);if(p==='light'||p==='dark'){t=p}else{var q=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)');if(q){t=q.matches?'dark':'light'}else{var h=new Date(Date.now()+8*3600*1000).getUTCHours();t=(h>=7&&h<18)?'light':'dark'}}}catch(e){}r.setAttribute('data-theme',t)})();"
+const THEME_BOOT_JS = `
+(function () {
+    var k = 'gh_proxy_theme';
+    var root = document.documentElement;
+    var p = null;
+    var t = 'dark';
+    try { p = localStorage.getItem(k); } catch (e) {}
+    if (p === 'light' || p === 'dark') {
+        t = p;
+    } else {
+        try {
+            var q = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+            if (q) {
+                t = q.matches ? 'dark' : 'light';
+            } else {
+                var h = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
+                t = (h >= 7 && h < 18) ? 'light' : 'dark';
+            }
+        } catch (e) {}
+    }
+    root.setAttribute('data-theme', t);
+    var meta = document.getElementById('themeColorMeta');
+    if (meta) meta.setAttribute('content', t === 'light' ? '#eef2f7' : '#0d1117');
+})();
+`;
 
-const THEME_TOGGLE_JS = "(function(){var k='gh_proxy_theme';var btn=document.getElementById('themeToggle');if(!btn)return;function cur(){return document.documentElement.getAttribute('data-theme')==='light'?'light':'dark';}function auto(){var q=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)');if(q){return q.matches?'dark':'light';}var h=new Date(Date.now()+8*3600*1000).getUTCHours();return (h>=7&&h<18)?'light':'dark';}btn.addEventListener('click',function(){var n=cur()==='light'?'dark':'light';document.documentElement.setAttribute('data-theme',n);try{localStorage.setItem(k,n);}catch(e){}});btn.addEventListener('dblclick',function(){try{localStorage.removeItem(k);}catch(e){}document.documentElement.setAttribute('data-theme',auto());});setInterval(function(){var p=null;try{p=localStorage.getItem(k);}catch(e){}if(p!=='light'&&p!=='dark'){var a=auto();if(a!==cur())document.documentElement.setAttribute('data-theme',a);}},60000);})();"
+const THEME_TOGGLE_JS = `
+(function () {
+    var k = 'gh_proxy_theme';
+    var root = document.documentElement;
+    var btn = document.getElementById('themeToggle');
+    var autoBtn = document.getElementById('themeAuto');
+    var meta = document.getElementById('themeColorMeta');
+    var fallbackPref;
+    var pendingToggles = [];
+    var CLICK_DELAY = 300;
+
+    function cur() {
+        return root.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+    }
+    function auto() {
+        var q = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+        if (q) return q.matches ? 'dark' : 'light';
+        var h = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
+        return (h >= 7 && h < 18) ? 'light' : 'dark';
+    }
+    function readPref() {
+        if (fallbackPref !== undefined) return fallbackPref;
+        try {
+            var p = localStorage.getItem(k);
+            return (p === 'light' || p === 'dark') ? p : null;
+        } catch (e) {
+            fallbackPref = null;
+            return null;
+        }
+    }
+    function writePref(value) {
+        try {
+            if (value === null) localStorage.removeItem(k);
+            else localStorage.setItem(k, value);
+            var saved = localStorage.getItem(k);
+            var ok = value === null ? (saved !== 'light' && saved !== 'dark') : saved === value;
+            if (ok) {
+                fallbackPref = undefined;
+                return;
+            }
+        } catch (e) {}
+        fallbackPref = value;
+    }
+    function apply(theme) {
+        if (root.getAttribute('data-theme') !== theme) root.setAttribute('data-theme', theme);
+        if (meta) meta.setAttribute('content', theme === 'light' ? '#eef2f7' : '#0d1117');
+    }
+    function syncAutoBtn() {
+        if (!autoBtn) return;
+        var on = readPref() === null;
+        autoBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        autoBtn.title = on ? '当前为自动模式（跟随系统深浅色）' : '切换为自动模式（跟随系统深浅色）';
+    }
+    function refresh() {
+        var pref = readPref();
+        apply(pref === null ? auto() : pref);
+        syncAutoBtn();
+    }
+    function cancelPending() {
+        for (var i = 0; i < pendingToggles.length; i++) clearTimeout(pendingToggles[i]);
+        pendingToggles = [];
+    }
+    function toggleManual() {
+        var n = cur() === 'light' ? 'dark' : 'light';
+        apply(n);
+        writePref(n);
+        syncAutoBtn();
+    }
+    function useAuto() {
+        cancelPending();
+        writePref(null);
+        apply(auto());
+        syncAutoBtn();
+    }
+
+    if (btn) {
+        btn.addEventListener('click', function (ev) {
+            if (ev.detail > 1) {
+                cancelPending();
+                return;
+            }
+            if (ev.detail === 0) {
+                cancelPending();
+                toggleManual();
+                return;
+            }
+            pendingToggles.push(setTimeout(function () {
+                pendingToggles.shift();
+                toggleManual();
+            }, CLICK_DELAY));
+        });
+        btn.addEventListener('dblclick', function () {
+            cancelPending();
+            useAuto();
+        });
+    }
+    if (autoBtn) autoBtn.addEventListener('click', useAuto);
+
+    if (window.matchMedia) {
+        var media = window.matchMedia('(prefers-color-scheme: dark)');
+        if (media) {
+            if (media.addEventListener) media.addEventListener('change', refresh);
+            else if (media.addListener) media.addListener(refresh);
+        }
+    }
+    window.addEventListener('storage', function (ev) {
+        if (ev.key === null || ev.key === k) refresh();
+    });
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') refresh();
+    });
+    window.addEventListener('pageshow', refresh);
+
+    refresh();
+    setInterval(refresh, 60000);
+})();
+`
 
 const PAGE_BASE_CSS = `
 :root {
@@ -1496,10 +1628,17 @@ html[data-theme="light"] .card { box-shadow: var(--shadow-card), inset 0 1px 0 r
 }
 html[data-theme="light"] .code-block { background: rgba(31, 35, 40, 0.05); }
 
-.theme-toggle {
+.theme-controls {
     position: fixed;
     top: max(16px, env(safe-area-inset-top, 0px));
     right: max(16px, env(safe-area-inset-right, 0px));
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.theme-toggle {
+    position: relative;
     width: 42px;
     height: 42px;
     display: inline-flex;
@@ -1512,11 +1651,26 @@ html[data-theme="light"] .code-block { background: rgba(31, 35, 40, 0.05); }
     -webkit-backdrop-filter: blur(12px);
     color: var(--text);
     cursor: pointer;
-    z-index: 50;
-    box-shadow: 0 6px 18px var(--shadow-card);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
     transition: transform 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
 .theme-toggle:hover { transform: scale(1.06) rotate(8deg); border-color: var(--border-strong); color: var(--accent); }
+.theme-toggle.theme-auto:hover { transform: scale(1.06); }
+.theme-auto {
+    padding: 0;
+    font-family: var(--font-sans);
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.theme-auto[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft), 0 6px 18px rgba(0, 0, 0, 0.12);
+}
 .theme-toggle svg { position: absolute; width: 18px; height: 18px; transition: opacity 0.22s ease, transform 0.22s ease; }
 .theme-toggle .icon-sun { opacity: 1; transform: rotate(0deg) scale(1); }
 .theme-toggle .icon-moon { opacity: 0; transform: rotate(-90deg) scale(0.5); }
@@ -1985,7 +2139,17 @@ html[data-theme="light"] .modal-panel { background: #fff; }
 html[data-theme="light"] .badge-pre { color: #9a6700; }
 .release-meta { margin-top: 5px; color: var(--text-faint); font-size: 0.74rem; }
 .release-body {
+    height: 128px;
     margin-top: 8px;
+    padding: 10px 10px 10px 12px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable both-edges;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-2);
     color: var(--text-dim);
     font-size: 0.8rem;
     line-height: 1.7;
@@ -1993,17 +2157,10 @@ html[data-theme="light"] .badge-pre { color: #9a6700; }
     word-break: break-word;
     overflow-wrap: anywhere;
 }
-.release-body.clamped { max-height: 7.5em; overflow: hidden; }
-.release-actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; }
-.release-toggle {
-    padding: 0;
-    border: none;
-    background: none;
-    color: var(--accent);
-    font: inherit;
-    font-size: 0.76rem;
-    cursor: pointer;
-}
+.release-body::-webkit-scrollbar { width: 8px; }
+.release-body::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+.release-body::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 999px; }
+.release-body::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
 .release-assets { margin-top: 12px; }
 .release-assets-head {
     display: flex;
@@ -2141,12 +2298,16 @@ body.modal-open { overflow: hidden; }
         transition: none;
     }
     .theme-toggle:hover,
+    .theme-toggle.theme-auto:hover,
     .btn:active,
     .btn-primary:active,
     .history-item:hover,
     .history-item:focus-visible {
         transform: none;
     }
+}
+@media (max-width: 1240px) and (min-width: 901px), (max-width: 800px) {
+    .shell { padding-top: calc(max(16px, env(safe-area-inset-top, 0px)) + 110px); }
 }
 `
 
@@ -2157,14 +2318,16 @@ function serveIndex() {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#eef2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" id="themeColorMeta" content="#0d1117">
 <title>GitHub 加速代理</title>
 <script>${THEME_BOOT_JS}</script>
 <style>${PAGE_BASE_CSS}${HOME_CSS}</style>
 </head>
 <body>
-<button id="themeToggle" class="theme-toggle" type="button" title="切换白天/夜间模式（双击恢复自动切换）" aria-label="切换白天/夜间模式">${ICON_SUN}${ICON_MOON}</button>
+<div class="theme-controls">
+    <button id="themeToggle" class="theme-toggle" type="button" title="切换白天/夜间模式（双击恢复自动切换）" aria-label="切换白天/夜间模式">${ICON_SUN}${ICON_MOON}</button>
+    <button id="themeAuto" class="theme-toggle theme-auto" type="button" title="切换为自动模式（跟随系统深浅色）" aria-label="自动模式" aria-pressed="false">A</button>
+</div>
 
 <main class="shell">
     <section class="card hero">
