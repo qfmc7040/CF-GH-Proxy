@@ -867,6 +867,8 @@ const ICON_ARROW = `<svg fill="none" stroke="currentColor" stroke-width="2.5" vi
 function releaseModeClient() {
     var LS_KEY = 'gh_proxy_release_mode';
     var PER_PAGE = 20;
+    var ASSET_FILE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3"/></svg>';
+    var ASSET_DOWNLOAD_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8m0 0L5 7.5M8 10.5l3-3M3.5 13.5h9"/></svg>';
 
     var toggle = document.getElementById('releaseModeToggle');
     var submitLabel = document.getElementById('submitLabel');
@@ -1015,8 +1017,6 @@ function releaseModeClient() {
         if (when) metaParts.push(formatDate(when));
         var author = item.author && item.author.login;
         if (author) metaParts.push('@' + author);
-        var assets = Array.isArray(item.assets) ? item.assets : [];
-        if (assets.length) metaParts.push(assets.length + ' 个文件');
         if (metaParts.length) wrap.appendChild(el('div', 'release-meta', metaParts.join(' · ')));
 
         var bodyText = String(item.body || '').trim();
@@ -1036,19 +1036,47 @@ function releaseModeClient() {
             }
         }
 
+        var assets = (Array.isArray(item.assets) ? item.assets : []).filter(function (asset) {
+            return asset && asset.name;
+        });
         if (assets.length) {
-            var list = el('div', 'release-assets');
+            var section = el('div', 'release-assets');
+            var head = el('div', 'release-assets-head');
+            head.appendChild(el('span', 'release-assets-title', '附件文件'));
+            var totalBytes = 0;
             assets.forEach(function (asset) {
-                if (!asset || !asset.name) return;
-                var chip = el('a', 'asset-chip');
-                chip.href = proxyUrl(asset.browser_download_url || '');
-                chip.title = asset.name;
-                chip.appendChild(el('span', '', asset.name));
-                var size = formatSize(asset.size);
-                if (size) chip.appendChild(el('em', 'asset-size', size));
-                list.appendChild(chip);
+                var bytes = Number(asset.size);
+                if (isFinite(bytes) && bytes > 0) totalBytes += bytes;
             });
-            wrap.appendChild(list);
+            var summary = assets.length + ' 个文件';
+            var totalSize = formatSize(totalBytes);
+            if (totalSize) summary += ' · 共 ' + totalSize;
+            head.appendChild(el('span', 'release-assets-summary', summary));
+            section.appendChild(head);
+
+            var grid = el('div', 'asset-grid');
+            assets.forEach(function (asset) {
+                var row = el('a', 'asset-row');
+                row.href = proxyUrl(asset.browser_download_url || '');
+                row.title = asset.name;
+
+                var icon = el('span', 'asset-icon');
+                icon.innerHTML = ASSET_FILE_ICON;
+                row.appendChild(icon);
+
+                var info = el('span', 'asset-info');
+                info.appendChild(el('span', 'asset-name', asset.name));
+                var size = formatSize(asset.size);
+                if (size) info.appendChild(el('span', 'asset-size', size));
+                row.appendChild(info);
+
+                var download = el('span', 'asset-download');
+                download.innerHTML = ASSET_DOWNLOAD_ICON;
+                row.appendChild(download);
+                grid.appendChild(row);
+            });
+            section.appendChild(grid);
+            wrap.appendChild(section);
         }
         return wrap;
     }
@@ -1976,23 +2004,84 @@ html[data-theme="light"] .badge-pre { color: #9a6700; }
     font-size: 0.76rem;
     cursor: pointer;
 }
-.release-assets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.asset-chip {
+.release-assets { margin-top: 12px; }
+.release-assets-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 7px;
+}
+.release-assets-title { color: var(--text-dim); font-size: 0.76rem; font-weight: 600; }
+.release-assets-summary {
+    color: var(--text-faint);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.asset-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+    gap: 6px;
+}
+.asset-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-2);
+    color: var(--text);
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+.asset-row:hover { border-color: var(--border-strong); background: var(--surface-3); color: var(--text); }
+.asset-icon {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    max-width: 100%;
-    padding: 4px 10px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    background: var(--surface-2);
+    justify-content: center;
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: var(--surface-3);
     color: var(--text-dim);
-    font-size: 0.74rem;
-    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    transition: background 0.15s ease, color 0.15s ease;
 }
-.asset-chip:hover { color: var(--text); border-color: var(--border-strong); background: var(--surface-3); }
-.asset-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.asset-size { flex: none; color: var(--text-faint); font-size: 0.7rem; font-style: normal; }
+.asset-icon svg { width: 15px; height: 15px; }
+.asset-row:hover .asset-icon { background: var(--accent-soft); color: var(--accent); }
+.asset-info {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    line-height: 1.35;
+}
+.asset-name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 0.77rem;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.asset-size {
+    margin-top: 1px;
+    color: var(--text-faint);
+    font-size: 0.7rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.asset-download {
+    display: inline-flex;
+    flex: none;
+    color: var(--text-faint);
+    transition: color 0.15s ease, transform 0.15s ease;
+}
+.asset-download svg { width: 14px; height: 14px; }
+.asset-row:hover .asset-download { color: var(--accent); transform: translateY(1px); }
 .modal-foot {
     display: flex;
     flex-wrap: wrap;
