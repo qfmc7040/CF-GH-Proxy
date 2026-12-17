@@ -1272,15 +1272,8 @@ const THEME_BOOT_JS = `
     if (p === 'light' || p === 'dark') {
         t = p;
     } else {
-        try {
-            var q = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
-            if (q) {
-                t = q.matches ? 'dark' : 'light';
-            } else {
-                var h = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
-                t = (h >= 7 && h < 18) ? 'light' : 'dark';
-            }
-        } catch (e) {}
+        var h = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
+        t = (h >= 7 && h < 18) ? 'light' : 'dark';
     }
     root.setAttribute('data-theme', t);
     var meta = document.getElementById('themeColorMeta');
@@ -1303,8 +1296,6 @@ const THEME_TOGGLE_JS = `
         return root.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
     }
     function auto() {
-        var q = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
-        if (q) return q.matches ? 'dark' : 'light';
         var h = new Date(Date.now() + 8 * 3600 * 1000).getUTCHours();
         return (h >= 7 && h < 18) ? 'light' : 'dark';
     }
@@ -1339,7 +1330,7 @@ const THEME_TOGGLE_JS = `
         if (!autoBtn) return;
         var on = readPref() === null;
         autoBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-        autoBtn.title = on ? '当前为自动模式（跟随系统深浅色）' : '切换为自动模式（跟随系统深浅色）';
+        autoBtn.title = on ? '当前为自动模式（按北京时间切换深浅色）' : '切换为自动模式（按北京时间切换深浅色）';
     }
     function refresh() {
         var pref = readPref();
@@ -1386,13 +1377,6 @@ const THEME_TOGGLE_JS = `
     }
     if (autoBtn) autoBtn.addEventListener('click', useAuto);
 
-    if (window.matchMedia) {
-        var media = window.matchMedia('(prefers-color-scheme: dark)');
-        if (media) {
-            if (media.addEventListener) media.addEventListener('change', refresh);
-            else if (media.addListener) media.addListener(refresh);
-        }
-    }
     window.addEventListener('storage', function (ev) {
         if (ev.key === null || ev.key === k) refresh();
     });
@@ -2326,7 +2310,7 @@ function serveIndex() {
 <body>
 <div class="theme-controls">
     <button id="themeToggle" class="theme-toggle" type="button" title="切换白天/夜间模式（双击恢复自动切换）" aria-label="切换白天/夜间模式">${ICON_SUN}${ICON_MOON}</button>
-    <button id="themeAuto" class="theme-toggle theme-auto" type="button" title="切换为自动模式（跟随系统深浅色）" aria-label="自动模式" aria-pressed="false">A</button>
+    <button id="themeAuto" class="theme-toggle theme-auto" type="button" title="切换为自动模式（按北京时间切换深浅色）" aria-label="自动模式" aria-pressed="false">A</button>
 </div>
 
 <main class="shell">
