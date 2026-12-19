@@ -1,2 +1,7 @@
 # AgentTeams 运行时状态（多智能体协作的临时目录）
 .agent-teams/
+
+# 其他本地临时目录（测试输出、缓存等）
+.tmp/
+tmp/
+temp/

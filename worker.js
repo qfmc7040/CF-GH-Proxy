@@ -416,6 +416,8 @@ async function proxyRequest(e, req, pathname) {
         const targetUrl = targetPath.startsWith('http') ? targetPath : `https://${targetPath}`
         const urlObj = newUrl(targetUrl)
         if (!urlObj) return makeRes('Invalid target URL', 400)
+        // 显式 http:// 不进入回源、不读取或注入 Token；所有目标统一要求 HTTPS。
+        if (urlObj.protocol !== 'https:') return makeRes('Only HTTPS targets are allowed', 400)
 
         const isApiTarget = urlObj.hostname.toLowerCase() === 'api.github.com'
         const cacheable = !isApiTarget
@@ -423,11 +425,16 @@ async function proxyRequest(e, req, pathname) {
         // 调用方要求强刷时直接回源。不可变 ref 与大文件/archive 仍用 CACHE_TTL。
         const mutableRawTarget = cacheable && isMutableRawUrl(urlObj)
         const cacheTtl = mutableRawTarget ? CONFIG.MUTABLE_REF_TTL : CONFIG.CACHE_TTL
+        // 回源 fetch 的 cacheTtlByStatus 只给非 API 目标：api.github.com 不传正 TTL，
+        // 避免在显式 Cache API 之外再形成一层不受 60 秒 TTL/Authorization 约束的缓存。
+        const upstreamCacheOptions = isApiTarget
+            ? { cacheEverything: false }
+            : { cacheEverything: false, cacheTtlByStatus: { "200-299": cacheTtl } }
         // 只有可变 ref 的 raw 路径允许 no-cache 穿透：其他静态路径即使带 no-cache
         // 也继续命中缓存，避免被当成无限消耗回源额度的手段。
         const bypassCache = mutableRawTarget && requestsStrongRefresh(req)
         // 调用方自带 Authorization 时不读也不写 API 缓存：同一个 URL 对不同身份
-        // 可能返回不同数据，缓存里只放用部署方 Token 取到的结果。
+        // 可能返回不同数据；这里只缓存匿名 Release 列表结果。
         const apiCacheable = isApiTarget && req.method === 'GET' &&
             !req.headers.get('authorization') && isCacheableApiPath(urlObj)
 
@@ -486,8 +493,10 @@ async function proxyRequest(e, req, pathname) {
         const callerToken = reqHdrNew.get('authorization')
 
         // Actions Artifacts 下载总开关：关掉时直接拒绝，不转发上游、不写缓存。
-        // 打开时不做仓库可见性判断——私有仓库能否下载只取决于部署方 Token 的权限。
+        // 打开时不做仓库可见性判断——私有仓库能否下载只取决于所用 Token 的权限。
         const artifactTarget = artifactDownloadTarget(urlObj)
+        const artifactReadOnly = !!artifactTarget &&
+            (req.method === 'GET' || req.method === 'HEAD')
         if (artifactTarget && CONFIG.ARTIFACT_DOWNLOAD_ENABLED === false) {
             return makeRes(JSON.stringify({
                 error: 'Forbidden',
@@ -499,10 +508,13 @@ async function proxyRequest(e, req, pathname) {
         }
 
         if (isApiTarget) {
-            // 没有调用方 Token 时用部署方配置的 Token，避免 Cloudflare 共享出口 IP
-            // 把匿名的 60 次/小时用光。
+            // 部署方 Token 只用于匿名调用方的 artifact zip 下载（GET/HEAD），避免
+            // Cloudflare 共享出口 IP 把匿名额度用光；其他 API 路径和写方法不注入，
+            // 否则部署方凭据会变成公开的通用 GitHub API 代理能力。
             const serverToken = serverGithubToken()
-            if (!callerToken && serverToken) reqHdrNew.set('authorization', 'Bearer ' + serverToken)
+            if (!callerToken && serverToken && artifactReadOnly) {
+                reqHdrNew.set('authorization', 'Bearer ' + serverToken)
+            }
         } else {
             reqHdrNew.delete('authorization')
         }
@@ -519,10 +531,7 @@ async function proxyRequest(e, req, pathname) {
             headers: reqHdrNew, 
             redirect: 'manual',
             body: req.body,
-            cf: { 
-                cacheEverything: false,
-                cacheTtlByStatus: { "200-299": cacheTtl } 
-            }
+            cf: upstreamCacheOptions
         }, 0, trail)
         const finalUrl = trail.finalUrl
 
@@ -533,7 +542,7 @@ async function proxyRequest(e, req, pathname) {
             apiHeaders.delete('set-cookie')
 
             if (apiCacheable && response.ok && response.body) {
-                // 只缓存用部署方 Token 取到的列表数据（能取到哪些仓库由该 Token 的权限决定）；
+                // 只缓存匿名 Release 列表结果（部署方 Token 不再用于该路径）；
                 // 命中分支会用当前请求的 Origin 重写 CORS 头，所以存进去的副本去掉 allow-origin 与 vary。
                 const cacheHeaders = new Headers(apiHeaders)
                 cacheHeaders.delete('access-control-allow-origin')
@@ -568,7 +577,7 @@ async function proxyRequest(e, req, pathname) {
             const rateLimited = response.headers.get('retry-after') !== null ||
                 response.headers.get('x-ratelimit-remaining') === '0'
             const fromGithubApi = !!finalUrl && finalUrl.hostname === 'api.github.com'
-            if (artifactTarget && !callerToken && fromGithubApi && !rateLimited &&
+            if (artifactReadOnly && !callerToken && fromGithubApi && !rateLimited &&
                 (response.status === 403 || response.status === 404)) {
                 let upstream = ''
                 let upstreamType = ''
@@ -620,6 +629,7 @@ async function proxyRequest(e, req, pathname) {
             const contentLength = parseInt(response.headers.get('content-length') || '0', 10)
             
             const finalHeaders = new Headers(response.headers)
+            finalHeaders.delete('set-cookie')
             applyCommonHeaders(finalHeaders)
             for (const [k, v] of Object.entries(dynamicCors)) finalHeaders.set(k, v)
 
@@ -636,10 +646,10 @@ async function proxyRequest(e, req, pathname) {
                 try {
                     const [forClient, forCache] = response.body.tee()
                     
-                    e.waitUntil(cache.put(cacheKey, new Response(forCache, { 
-                        status: response.status, 
-                        headers: finalHeaders 
-                    })))
+                    e.waitUntil(cache.put(cacheKey, new Response(forCache, {
+                        status: response.status,
+                        headers: finalHeaders
+                    })).catch(err => console.warn('Cache API static response failed', err)))
                     
                     return new Response(forClient, { status: response.status, headers: finalHeaders })
                 } catch (teeErr) {
@@ -653,11 +663,9 @@ async function proxyRequest(e, req, pathname) {
                 // 不发 Cache-Control，没有这一行浏览器每次都会重新拉。
                 finalHeaders.set('cache-control', `public, max-age=${CONFIG.LARGE_CACHE_TTL}`)
                 finalHeaders.set('x-cache-status', 'STREAM-LARGE')
-                finalHeaders.delete('set-cookie')
                 return new Response(response.body, { status: response.status, headers: finalHeaders })
             } else {
                 finalHeaders.set('x-cache-status', 'STREAM')
-                finalHeaders.delete('set-cookie')
                 return new Response(response.body, { status: response.status, headers: finalHeaders })
             }
         }
@@ -819,6 +827,8 @@ function headersForTarget(urlObj, init) {
 // 老调用点不传 trail 也照常工作，只是拿不到 finalUrl。
 async function handleProxyFetch(urlObj, init, redirectCount, trail) {
     if (redirectCount > 5) return makeRes('Too many redirects', 508)
+    // 重定向同样只能落到 HTTPS，避免安全域名的 http 跳转把 Authorization 明文带出。
+    if (urlObj.protocol !== 'https:') return makeRes('Only HTTPS targets are allowed', 400)
     
     try {
         if (trail) trail.finalUrl = urlObj
