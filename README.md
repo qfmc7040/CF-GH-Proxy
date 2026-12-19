@@ -31,9 +31,9 @@
 
 ![cloudflare](image/cloudflare配置.png)
 
-3. **点 Deploy 才会生效**，代码不用改。生效后，匿名调用方对 artifact zip 的 `GET`/`HEAD` 下载会使用该 Token 回源，配额按该 Token 提升到每小时 5,000 次（这是 GitHub PAT 配额，不是 Cloudflare Workers 额度）；其他匿名 GitHub API 请求不会借用该 Token。
+3. **点 Deploy 才会生效**，代码不用改。生效后，匿名调用方对 Release 列表（`/repos/{owner}/{repo}/releases`）和 artifact zip（`/repos/{owner}/{repo}/actions/artifacts/{id}/zip`）的 `GET`/`HEAD` 请求会使用该 Token 回源，配额按该 Token 提升到每小时 5,000 次（这是 GitHub PAT 配额，不是 Cloudflare Workers 额度）；其他匿名 GitHub API 请求不会借用该 Token。
 
-取用顺序：调用方自己带 `Authorization` 就用调用方的，本代理不注入；只有调用方未带 `Authorization`、且请求是 artifact zip 的 `GET`/`HEAD` 时，才使用部署方 `GITHUB_TOKEN`。这个头只会发给 `api.github.com`，不会发给 CDN 或其他下载域。目标 URL 和重定向目标只接受 HTTPS；显式 `http://` 会在回源前返回 400，不会发出上游请求或携带 Token。
+取用顺序：调用方自己带 `Authorization` 就用调用方的，本代理不注入；只有调用方未带 `Authorization`、且请求是 Release 列表或 artifact zip 的 `GET`/`HEAD` 时，才使用部署方 `GITHUB_TOKEN`。这个头只会发给 `api.github.com`，不会发给 CDN 或其他下载域。目标 URL 和重定向目标只接受 HTTPS；显式 `http://` 会在回源前返回 400，不会发出上游请求或携带 Token。
 
 ## Release 列表模式
 
@@ -41,7 +41,7 @@
 
 - 开启后，按钮文字由 `Go` 变为 `获取列表`；输入 `github.com/owner/repo` 或 `owner/repo` 后提交，不再跳转，而是在浮窗里列出该仓库的 Release。
 - 浮窗里每个 Release 显示 tag、标题、发布时间、作者和固定高度的更新说明阅读框（内容超出时在框内独立滚动，不带动外层弹窗）；附件区按等宽文件列表展示各附件的文件名与大小，并汇总文件数量和总大小；附件与 tag 链接都按本代理格式改写后再打开。每页 20 条，滚到底部可「加载更多」，翻页失败时保留已加载内容并给出「重试」。
-- 数据来自本代理的 `/api.github.com/repos/<owner>/<repo>/releases`，因此同样受 `per_page`、`page` 与匿名额度限制；额度耗尽时浮窗内会提示 `x-ratelimit-reset` 对应的恢复时间。
+- 数据来自本代理的 `/api.github.com/repos/<owner>/<repo>/releases`，因此同样受 `per_page`、`page` 限制；额度取决于实际使用的身份：调用方自带 Token 用调用方的，未带且部署方配置了 `GITHUB_TOKEN` 时用部署方的，否则按匿名额度。额度耗尽时浮窗内会提示 `x-ratelimit-reset` 对应的恢复时间。
 - 关闭开关后按钮恢复 `Go`，行为与之前完全一致。
 - 明确指向具体文件的链接不会被拦截，仍按原方式下载或预览：`releases/download/...`、`archive/...`、`blob/...`、`raw/...`、`tags/...`、`info/...`、`git-...` 以及 `raw.githubusercontent.com`、`codeload.github.com`、`gist.githubusercontent.com`、`raw.github.com` 的子路径，和以常见压缩包/安装包后缀结尾的链接。
 - 无法识别为仓库的输入也不会进入浮窗，按原有逻辑跳转。
@@ -69,11 +69,11 @@
 
 **可下载范围由 Token 的权限决定**：本代理不再按仓库公开性做任何拦截，也不再请求 `/repos/{owner}/{repo}` 预检。
 
-- **谁的身份**：调用方**自带 `Authorization`** 时优先用它，本代理不注入也不拦截，能下什么完全由调用方自己的 Token 决定；没有带时，仅当请求是 artifact zip 的 `GET`/`HEAD` 才使用部署方配置的 `GITHUB_TOKEN`，其他 API 请求不会借用该 Token。
+- **谁的身份**：调用方**自带 `Authorization`** 时优先用它，本代理不注入也不拦截，能下什么完全由调用方自己的 Token 决定；没有带时，仅当请求是 Release 列表或 artifact zip 的 `GET`/`HEAD` 才使用部署方配置的 `GITHUB_TOKEN`，其他 API 请求不会借用该 Token。
 - **能下什么**：完全由该 Token 的「仓库访问范围 + `Actions: Read` 权限」决定，Worker 不做可见性判断。公开仓库照常能下，私有仓库只要有权限也照样能下，没有任何额外限制。
 - **文件字节是否经过本代理，取决于上游把下载指向哪个域**：这一跳由本代理的跟随白名单（`SAFE_REDIRECT_HOSTS` 与 `*.blob.core.windows.net` 等 Azure 下载域）决定。跳转目标在白名单内时，本代理跟随过去并把文件流式转发给你；不在白名单内时，本代理把上游那个 `302` 原样交还浏览器，由浏览器直接向 GitHub 的下载域取文件——这种情况下文件字节不经过本代理，本代理只负责给出地址。
 - **权限不足时**：上游通常返回 `404`（GitHub 对无权访问的私有仓库返回 404，避免泄漏仓库是否存在），个别情况返回 `403`，artifact 过期也是 404。本代理保留原始状态码，只把响应体换成一句可读提示，说明「需要 Token 具备该仓库的 Actions 读取权限」，并指向本节；不会改写成 200，也不写入本项目 Cache API。
-- **风险**：部署方 Token 能访问的私有仓库 artifact，对所有知道这个 Worker 域名的人都是开放的。当前实现只对 artifact zip 的 `GET`/`HEAD` 注入部署方 Token，其他匿名 API 请求不会借用；但仍请把 Token 范围压到最小——只要公开仓库就选 `Public Repositories`，要放行私有仓库就选 `Only select repositories` 逐一勾选。
+- **风险**：配置部署方 Token 后，Token 能访问的私有仓库 Release 列表元数据和 artifact，对所有知道这个 Worker 域名的人都是开放的。当前实现只对 Release 列表和 artifact zip 的 `GET`/`HEAD` 注入部署方 Token，其他匿名 API 请求不会借用；但请把 Token 范围压到最小——只要公开仓库就选 `Public Repositories`，要放行私有仓库就选 `Only select repositories` 逐一勾选。若 Token 还带 `Contents: Read-only`，匿名访客就能读取其有权限仓库的 Release 元数据，因此不要给不需要的私有仓库授权。
 
 其他说明：
 
@@ -90,17 +90,17 @@
 ## 缓存与限流
 
 - `api.github.com` 的响应默认不写入本项目 Cache API，直接回源并带 `Cache-Control: no-store`，避免拿到过期的 Star 数等数据。回源 `fetch` 的 `cf.cacheTtlByStatus` 现在只对非 API 目标传入正 TTL；`api.github.com` 不再传入正 TTL，避免在显式 Cache API 之外再形成一层 7 天的 API 缓存。这个改动不等于关闭所有 Cloudflare 缓存层：Cloudflare 默认缓存规则或未来配置是否仍会缓存 API 响应，当前未实测；本句只说明本项目代码不再主动给 API 设置正 TTL。
-- 在本项目 Cache API 层，唯一例外是 Release 列表（`/repos/{owner}/{repo}/releases`）：它每次打开页面都会打一次 API，而匿名额度只有 60 次/小时，所以对它做 60 秒短缓存（`CONFIG.API_CACHE_TTL`，与 GitHub 自己响应头里的 `max-age=60` 对齐），响应头带 `x-cache-status: MISS-API`。其余 API 路径不写入本项目 Cache API，仍标 `BYPASS-API`；回源层另见上一条。
-- 调用方**自带 `Authorization`** 时既读不到也写不进这层缓存。匿名请求（不带 `Authorization`）的 Release 列表结果会被写入；部署方 `GITHUB_TOKEN` 仅用于 artifact zip 的 `GET`/`HEAD`，不再用于 Release 列表，因此匿名请求不会借它读取或缓存私有 Release 列表。若从旧版本升级，旧版本已写入的 API 缓存条目仍可能按 60 秒 TTL 自然过期。
+- 在本项目 Cache API 层，唯一例外是匿名公开的 Release 列表（`/repos/{owner}/{repo}/releases`）：仅当调用方未带 `Authorization` 且部署方未配置 `GITHUB_TOKEN` 时，才对它做 60 秒短缓存（`CONFIG.API_CACHE_TTL`，与 GitHub 自己响应头里的 `max-age=60` 对齐），响应头带 `x-cache-status: MISS-API`。配置了部署方 Token 时，Release 列表会使用该 Token 回源，但不读不写本项目 Cache API，仍标 `BYPASS-API`；其余 API 路径也不写入本项目 Cache API。回源层另见上一条。
+- 调用方**自带 `Authorization`** 时既读不到也写不进这层缓存。只有调用方和部署方都没有 Token 时，匿名 Release 列表结果才会被写入；配置了部署方 `GITHUB_TOKEN` 时，Release 列表会使用该 Token 回源，但不读不写共享 API 缓存，避免有权限的私有 Release 元数据被缓存后由匿名访客读取。若从旧版本升级，旧版本已写入的 API 缓存条目仍可能按 60 秒 TTL 自然过期。
 - 缓存键带完整查询参数（此前只取 pathname，导致 `?per_page=6` 与 `?per_page=2` 撞成同一个键、翻页与每页条数全部失效）。静态下载链接的签名参数仍由 `buildCacheKey` 内部清空，不会制造垃圾条目。缓存键最前面还带一个明文版本号（`CACHE_VERSION`，当前为 2，键形如 `https://cache.key.v2/{host}/{path}?{query}`）：以后要改缓存语义（比如再调 TTL 策略），把它 +1 后新请求不再命中本项目 Cache API 的旧键；旧条目仍会在各机房按 TTL 过期，不会立即删除，也不影响浏览器缓存或回源 `fetch` 缓存（若存在）。
 - 命中缓存时，返回头使用当前配置重写的 API `Cache-Control`，不信任条目里存的旧值；但这只影响返回给客户端的头，不会缩短已写入 Cache API 条目的剩余寿命。要提前失效需递增 `CACHE_VERSION` 或等待 TTL。
 - **可变 ref 的 raw 路径只缓存 300 秒**（`CONFIG.MUTABLE_REF_TTL`）。`raw.githubusercontent.com/{owner}/{repo}/{ref}/...` 里的 ref 若是分支名、`HEAD` 或短 sha，内容随时会变；用默认 7 天会把旧文件锁死在 CDN 上——插件市场按 `HEAD` 取 manifest，7 天缓存会让用户发版后仍看到旧的版本号。所以这类请求回源时传入 300 秒的 `cacheTtlByStatus`，响应头 `Cache-Control` 也设为 300 秒，命中缓存时返回头按当前配置重写为 300 秒；这不改变旧 Cache API 条目的剩余寿命，回源层是否按该 TTL 缓存也需实测。40 位 sha 与 `v1.2.3` 这类 tag 指向固定内容，仍按 7 天（`CONFIG.CACHE_TTL`）；archive 包、codeload 下载与大文件策略同样不受影响。
 - **带 `no-cache` / `no-store` / `Pragma: no-cache` 的请求只在可变 ref 的 raw 路径上穿透本项目 Cache API**：这类请求跳过缓存查询直接回源，重新取到的内容仍会写回本项目 Cache API；正常大小的文件回源时标 `x-cache-status: MISS-REFRESH`（超过 32 MB 的大文件仍是 `STREAM-LARGE`，本来就不进缓存）。其他静态路径（Release 附件、archive 包、固定 sha 的 raw 文件、`/tree/` 页面等）即使带强刷头也照常命中本项目 Cache API——否则任何人加一个请求头就能无限消耗回源额度。这些路径没有强制刷新本项目 Cache API 的手段，只能等各自的 TTL 过期（默认 7 天）。
 - 其他 GitHub 静态资源仍按原策略缓存，但**只缓存 32 MB 以内的响应**（`CONFIG.CACHE_MAX_SIZE`）。更大的文件直接流式回源，不写入本项目 Cache API：响应体 `tee()` 的两支共享背压，写缓存那一支慢会拖住发给客户端的那一支，大文件下载会被限速。这类响应头带 `x-cache-status: STREAM-LARGE`，可据此确认走的是直通路径。
 - 超过 32 MB 的响应虽不写入本项目 Cache API，但会补一个 `Cache-Control: public, max-age=86400`（`CONFIG.LARGE_CACHE_TTL`）交给浏览器；如果浏览器复用本地缓存且不发请求，同一个文件重复下载可不必再经过 Worker。GitHub 的下载源是否发送 `Cache-Control` 需以实际响应头为准；若上游未提供有效缓存头，浏览器可能每次都会重新拉。
-- 未配置 Token 时，GitHub 匿名 API 额度按来源 IP 计算，通常为 60 次/小时；在 Worker 里配置 `GITHUB_TOKEN` 后，仅 artifact zip 的 `GET`/`HEAD` 回源按该 Token 提升到 5,000 次/小时（GitHub PAT 配额，不是 Cloudflare Workers 额度），其他匿名 API 请求仍按匿名额度计算，见上一节。
+- 未配置 Token 时，GitHub 匿名 API 额度按来源 IP 计算，通常为 60 次/小时；在 Worker 里配置 `GITHUB_TOKEN` 后，仅 Release 列表和 artifact zip 的 `GET`/`HEAD` 回源按该 Token 提升到 5,000 次/小时（GitHub PAT 配额，不是 Cloudflare Workers 额度），其他匿名 API 请求仍按匿名额度计算，见上一节。
 - 额度耗尽时 GitHub 返回 `403` 或 `429`，并附带 `x-ratelimit-remaining: 0` 与 `x-ratelimit-reset`（本代理原样透传）。页面只在 `x-ratelimit-remaining` 确实为 `0` 时提示「额度已用尽 + 恢复时间」；403 但仍有额度时，提示的是「仓库被禁用 / 触发二级限流 / 不允许匿名访问」这类真实原因，不再一律归咎于额度。
-- 代理请求中，`Authorization` 头只会转发给 `api.github.com`；其他目标（包括 GitHub 的 CDN、Azure 下载域）会移除该头。跟随 302 重定向时每一跳都会重新按目标域名判断一次，不会因为源站是 `api.github.com` 就把 Token 带到跳转后的域名。调用方未带该头且 Worker 配置了 `GITHUB_TOKEN` 时，只有 artifact zip 的 `GET`/`HEAD` 由 Worker 补上，调用方自带的 Token 优先级更高；其他匿名 API 路径不会使用部署方 Token。目标 URL 和重定向目标只接受 HTTPS；显式 `http://` 会在回源前返回 400，不会发送 Token。
+- 代理请求中，`Authorization` 头只会转发给 `api.github.com`；其他目标（包括 GitHub 的 CDN、Azure 下载域）会移除该头。跟随 302 重定向时每一跳都会重新按目标域名判断一次，不会因为源站是 `api.github.com` 就把 Token 带到跳转后的域名。调用方未带该头且 Worker 配置了 `GITHUB_TOKEN` 时，只有 Release 列表和 artifact zip 的 `GET`/`HEAD` 由 Worker 补上，调用方自带的 Token 优先级更高；其他匿名 API 路径不会使用部署方 Token。目标 URL 和重定向目标只接受 HTTPS；显式 `http://` 会在回源前返回 400，不会发送 Token。
 - 支持 `release-assets.githubusercontent.com`、`github-releases.githubusercontent.com` 等 GitHub Release 下载直链（它们此前不在允许列表里，粘贴直链会 404）。
 - 首页 HTML 也带 `Cache-Control: public, max-age=3600`（`CONFIG.INDEX_TTL`）。首页是纯静态模板，但只有浏览器直接复用本地缓存且不发出网络请求时，这次访问才不触发 Worker；普通刷新可能重新验证并进入 Worker，即使命中本项目 Cache API 也仍会执行 Worker 并计入 Workers 请求额度，不能笼统地说“刷新不触发 Worker”或“直接省每日请求额度”。缓存后改了首页样式，老访客最长要等 1 小时才看到新版本，改版期间可临时把该项调成 0。
 - 本站限流只统计需要回源、且未命中本项目 Cache API 的请求；命中本项目 Cache API 的请求不占用本站回源限流，但仍会执行 Worker，并照计 Cloudflare Workers 请求额度。限流键为 IP + 30 秒固定窗口，每 IP 每机房近似 300 次；它是非原子的近似值，异常时放行，不是全局硬限制。Cloudflare 原生 WAF Rate Limiting 是另一套机制：Free 仅 1 条规则，仅按 IP 计数，固定 10 秒计数 + 10 秒缓解，按机房独立（同一地理位置的机房组除外），不是全局共享；能否在 `workers.dev` 上配置需以账户实际能力为准，也不保证节省 Workers 请求额度。

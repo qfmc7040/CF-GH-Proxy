@@ -12,7 +12,7 @@ const CONFIG = {
     MUTABLE_REF_TTL: 300,
     // 超过此大小不写边缘缓存。响应体 tee 的两支共享背压，写缓存那一支慢会
     // 拖住发给客户端的那一支，大文件下载会因此被限速（实测尤以 Release 资产明显）。
-    CACHE_MAX_SIZE: 32 * 1024 * 1024,
+    CACHE_MAX_SIZE: 64 * 1024 * 1024,
     RATE_LIMIT_WINDOW: 30,
     // 只统计回源请求（缓存命中不计数），约 10 req/s/IP。
     RATE_LIMIT_MAX: 300,
@@ -420,6 +420,12 @@ async function proxyRequest(e, req, pathname) {
         if (urlObj.protocol !== 'https:') return makeRes('Only HTTPS targets are allowed', 400)
 
         const isApiTarget = urlObj.hostname.toLowerCase() === 'api.github.com'
+        const readOnlyMethod = req.method === 'GET' || req.method === 'HEAD'
+        const artifactTarget = artifactDownloadTarget(urlObj)
+        const artifactReadOnly = !!artifactTarget && readOnlyMethod
+        const releaseListReadOnly = isApiTarget && readOnlyMethod && isCacheableApiPath(urlObj)
+        const serverToken = isApiTarget ? serverGithubToken() : ''
+        const readOnlyTokenTarget = artifactReadOnly || releaseListReadOnly
         const cacheable = !isApiTarget
         // 可变 ref 的 raw 路径（分支名/HEAD/短 sha）单独一套缓存策略：短 TTL，且
         // 调用方要求强刷时直接回源。不可变 ref 与大文件/archive 仍用 CACHE_TTL。
@@ -434,9 +440,10 @@ async function proxyRequest(e, req, pathname) {
         // 也继续命中缓存，避免被当成无限消耗回源额度的手段。
         const bypassCache = mutableRawTarget && requestsStrongRefresh(req)
         // 调用方自带 Authorization 时不读也不写 API 缓存：同一个 URL 对不同身份
-        // 可能返回不同数据；这里只缓存匿名 Release 列表结果。
+        // 可能返回不同数据；部署方 Token 会用于匿名 Release 列表，也不能把它返回的
+        // 结果写进共享缓存（V-02）。只有两端都没有 Token 的匿名公开列表才缓存。
         const apiCacheable = isApiTarget && req.method === 'GET' &&
-            !req.headers.get('authorization') && isCacheableApiPath(urlObj)
+            !req.headers.get('authorization') && !serverToken && isCacheableApiPath(urlObj)
 
         const cache = caches.default
         // 必须用完整目标 URL（含 query）：buildCacheKey 收到的若只是 pathname，
@@ -494,9 +501,6 @@ async function proxyRequest(e, req, pathname) {
 
         // Actions Artifacts 下载总开关：关掉时直接拒绝，不转发上游、不写缓存。
         // 打开时不做仓库可见性判断——私有仓库能否下载只取决于所用 Token 的权限。
-        const artifactTarget = artifactDownloadTarget(urlObj)
-        const artifactReadOnly = !!artifactTarget &&
-            (req.method === 'GET' || req.method === 'HEAD')
         if (artifactTarget && CONFIG.ARTIFACT_DOWNLOAD_ENABLED === false) {
             return makeRes(JSON.stringify({
                 error: 'Forbidden',
@@ -508,11 +512,10 @@ async function proxyRequest(e, req, pathname) {
         }
 
         if (isApiTarget) {
-            // 部署方 Token 只用于匿名调用方的 artifact zip 下载（GET/HEAD），避免
-            // Cloudflare 共享出口 IP 把匿名额度用光；其他 API 路径和写方法不注入，
-            // 否则部署方凭据会变成公开的通用 GitHub API 代理能力。
-            const serverToken = serverGithubToken()
-            if (!callerToken && serverToken && artifactReadOnly) {
+            // 部署方 Token 只用于匿名调用方的 Release 列表和 artifact zip 只读请求
+            //（GET/HEAD），避免 Cloudflare 共享出口 IP 把匿名额度用光；其他 API 路径、
+            // 非白名单端点和写方法不注入，否则部署方凭据会变成公开的通用 GitHub API 代理能力。
+            if (!callerToken && serverToken && readOnlyTokenTarget) {
                 reqHdrNew.set('authorization', 'Bearer ' + serverToken)
             }
         } else {
@@ -542,7 +545,7 @@ async function proxyRequest(e, req, pathname) {
             apiHeaders.delete('set-cookie')
 
             if (apiCacheable && response.ok && response.body) {
-                // 只缓存匿名 Release 列表结果（部署方 Token 不再用于该路径）；
+                // 只缓存调用方和部署方都没有 Token 的匿名 Release 列表结果；
                 // 命中分支会用当前请求的 Origin 重写 CORS 头，所以存进去的副本去掉 allow-origin 与 vary。
                 const cacheHeaders = new Headers(apiHeaders)
                 cacheHeaders.delete('access-control-allow-origin')
@@ -595,7 +598,7 @@ async function proxyRequest(e, req, pathname) {
                 for (const [k, v] of Object.entries(dynamicCors)) deniedHeaders.set(k, v)
                 // 本代理可能压根没配 Token（匿名访问），所以文案要按 serverGithubToken()
                 // 的实际情况分两种，不能一口咬定是「部署方 Token 权限不足」。
-                const tokenHint = serverGithubToken()
+                const tokenHint = serverToken
                     ? 'The GITHUB_TOKEN configured on this proxy has no access to this repository. ' +
                       "Check that token's Repository access and Actions: Read-only permission (see README)."
                     : 'This proxy has no GITHUB_TOKEN configured, so the request reached GitHub anonymously. ' +
