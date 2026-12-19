@@ -8,6 +8,9 @@
 ![黑](image/黑.png)
 
 ## Workers 部署方法
+
+视频教程：[使用赛博大善人代理GitHub下载](https://www.bilibili.com/video/BV1K5UizJErA/)
+
 ### 部署 Cloudflare Worker：
 
    - 在 [Cloudflare Worker](https://dash.cloudflare.com/) 控制台中创建一个新的 Worker。
