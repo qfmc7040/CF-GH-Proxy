@@ -7,7 +7,7 @@
 
 ![黑](image/黑.png)
 
-## Workers 部署方法
+## Worker 部署方法
 
 视频教程：[使用赛博大善人代理GitHub下载](https://www.bilibili.com/video/BV1K5UizJErA/)
 
