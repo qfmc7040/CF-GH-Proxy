@@ -40,6 +40,10 @@ const CONFIG = {
 // buildCacheKey 把它拼进缓存键最前面，升级后旧键不再命中，旧条目靠 TTL 自然过期。
 const CACHE_VERSION = 2
 
+// 构建标识占位符：仓库默认 xxxxxxxx，不是有效提交号；部署前替换为线上代码对应 Git 提交的完整 40 位 SHA。
+// 未替换时 /__version 会原样返回 xxxxxxxx；替换后返回填写的值。
+const BUILD_COMMIT = 'xxxxxxxx'
+
 const GITHUB_PATTERNS = [
     /^(?:https?:\/\/)?github\.com\/.+?\/.+?\/(?:releases|archive|tags|info|git-)\/.*$/i,
     /^(?:https?:\/\/)?github\.com\/.+?\/.+?\/(?:blob|raw)\/.*$/i,
@@ -114,6 +118,21 @@ function makeRes(body, status = 200, headers = {}) {
     const resHeaders = new Headers(headers)
     applyCommonHeaders(resHeaders)
     return new Response(body, { status, headers: resHeaders })
+}
+
+// 构建信息接口：只返回本文件注入的提交号，不读写缓存，避免旧值残留。
+function serveVersion(req) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return makeRes(JSON.stringify({ error: 'Method Not Allowed' }), 405, {
+            'content-type': 'application/json; charset=utf-8',
+            'allow': 'GET, HEAD',
+            'cache-control': 'no-store',
+        })
+    }
+    return makeRes(req.method === 'HEAD' ? null : JSON.stringify({ commit: BUILD_COMMIT }), 200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+    })
 }
 
 function makeErrorRes(err) {
@@ -355,6 +374,9 @@ async function fetchHandler(e) {
         rawPath = rawPath.slice(CONFIG.PREFIX.length)
     }
     path = rawPath.replace(/^\//, '').replace(/^https?:\/+/, 'https://')
+
+    // 构建标识必须在其他路由之前判断，避免被当作代理目标或首页。
+    if (path === '__version') return serveVersion(req)
 
     if (!path) return serveIndex()
 

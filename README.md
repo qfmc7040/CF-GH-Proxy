@@ -38,6 +38,16 @@
 
 取用顺序：调用方自己带 `Authorization` 就用调用方的，本代理不注入；只有调用方未带 `Authorization`、且请求是 Release 列表或 artifact zip 的 `GET`/`HEAD` 时，才使用部署方 `GITHUB_TOKEN`。这个头只会发给 `api.github.com`，不会发给 CDN 或其他下载域。目标 URL 和重定向目标只接受 HTTPS；显式 `http://` 会在回源前返回 400，不会发出上游请求或携带 Token。
 
+## 构建标识与 /__version 接口
+
+`worker.js` 与 `worker-change.js` 顶部都有构建标识常量 `BUILD_COMMIT`，仓库中默认是占位符 `xxxxxxxx`，不是有效的 Git 提交号。该常量不会自动跟随仓库或部署更新：每次部署前要手动把它改成**即将部署的提交**的完整 40 位 SHA，再重新部署；否则接口会原样返回 `xxxxxxxx` 或之前填入的旧提交号。
+
+部署后可访问 `GET /__version` 核对线上代码的构建标识（若设置了 `CONFIG.PREFIX`，请求路径要带对应前缀）：
+
+- 成功返回 `200`，`Content-Type: application/json; charset=utf-8`，`Cache-Control: no-store`，响应体为 `{"commit":"xxxxxxxx"}`（仓库默认的占位符值；填入实际提交号后返回对应值）。
+- 仅支持 `GET` 和 `HEAD`：`HEAD` 返回相同的状态码与响应头、响应体为空；其他方法返回 `405 Method Not Allowed`，响应头 `Allow: GET, HEAD`。
+- 接口只返回本文件里的常量，不经过 GitHub 代理，也不读写 Cache API，避免旧缓存影响版本判断。
+
 ## Release 列表模式
 
 首页输入框下方有「Release 列表模式」开关（状态存在浏览器 localStorage，键名 `gh_proxy_release_mode`）。
