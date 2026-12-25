@@ -902,7 +902,144 @@ const ICON_ARROW = `<svg fill="none" stroke="currentColor" stroke-width="2.5" vi
 function releaseModeClient() {
     var LS_KEY = 'gh_proxy_release_mode';
     var PER_PAGE = 20;
-    var ASSET_FILE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3"/></svg>';
+    var ASSET_ICONS = {
+        package: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.5l5.8 3.2v6.6L8 14.5l-5.8-3.2V4.7z"/><path d="M2.2 4.7L8 7.9l5.8-3.2M8 7.9v6.6"/></svg>',
+        archive: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.25 5.25h11.5v8.25H2.25z"/><path d="M1.5 2.5h13v2.75h-13zM6.25 8h3.5"/></svg>',
+        android: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.25 7h7.5v5.25h-7.5zM5.5 7a2.5 2.5 0 015 0M6.25 11.5v2M9.75 11.5v2M4.25 8.25H2.75v2.75h1.5M11.75 8.25h1.5v2.75h-1.5"/><path d="M5.1 4.1L4.4 3.3M10.9 4.1l.7-.8"/></svg>',
+        verify: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.75l5 1.9v4.1c0 3-2 5.1-5 6.5-3-1.4-5-3.5-5-6.5V3.65z"/><path d="M5.5 7.9l1.8 1.8 3.3-3.5"/></svg>',
+        source: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5M9.2 2.75L6.8 13.25"/></svg>',
+        doc: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3M5.75 8h4.5M5.75 10.5h4.5"/></svg>',
+        config: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.25 3.25h11.5v9.5H2.25z"/><path d="M4.5 6h7M4.5 8.5h4.5M4.5 11h2.5"/></svg>',
+        script: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.75L2.25 8l3.25 3.25M10.5 4.75L13.75 8l-3.25 3.25M9 3.25L7 12.75"/></svg>',
+        other: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3"/></svg>'
+    };
+    var ASSET_CATEGORY_ICONS = {
+        'Windows 安装包': 'package',
+        'macOS 安装包': 'package',
+        'Linux 安装包': 'package',
+        'Android 安装包': 'android',
+        'iOS 安装包': 'android',
+        '压缩包': 'archive',
+        '校验与签名': 'verify',
+        '源码': 'source',
+        '文档': 'doc',
+        '配置与数据': 'config',
+        '脚本': 'script',
+        '其他文件': 'other'
+    };
+    var SOURCE_ASSET_RE = /(?:^|[-_.])(?:source|src)(?:[-_.]|$)/i;
+    var ASSET_RULES = [
+        { cat: 'Windows 安装包', exts: ['exe', 'msi', 'msix', 'msixbundle', 'appx', 'appxbundle'] },
+        { cat: 'macOS 安装包', exts: ['dmg', 'pkg', 'mpkg'] },
+        { cat: 'Linux 安装包', exts: ['deb', 'rpm', 'appimage', 'snap', 'flatpak', 'nupkg'] },
+        { cat: 'Android 安装包', exts: ['apk', 'aab'] },
+        { cat: 'iOS 安装包', exts: ['ipa'] },
+        { cat: '源码', exts: ['src'] },
+        { cat: '校验与签名', exts: ['sha256', 'sha512', 'sha1', 'md5', 'sig', 'asc', 'pem', 'crt', 'cer', 'sbom', 'intoto.jsonl', 'blockmap'] },
+        { cat: '压缩包', exts: ['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar', 'lz', 'lzma', 'lz4', 'cab'] },
+        { cat: '文档', exts: ['md', 'markdown', 'txt', 'pdf', 'doc', 'docx', 'rtf', 'html', 'htm', 'epub'] },
+        { cat: '配置与数据', exts: ['json', 'jsonl', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv', 'ini', 'cfg', 'conf', 'properties'] },
+        { cat: '脚本', exts: ['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd', 'py', 'rb', 'pl', 'js', 'mjs', 'cjs'] },
+        { cat: '其他文件', exts: [] }
+    ];
+    var ASSET_EXT_CATEGORY = {};
+    ASSET_RULES.forEach(function (rule) {
+        rule.exts.forEach(function (ext) { ASSET_EXT_CATEGORY[ext] = rule.cat; });
+    });
+
+    // 按后缀归类附件。复合后缀（.tar.gz、.tar.xz 等）整体识别；没有后缀或后缀未知的文件归入「其他文件」。
+    function assetExtension(name) {
+        var base = String(name || '');
+        var lower = base.toLowerCase();
+        if (lower.length > 13 && lower.slice(-13) === '.intoto.jsonl') return 'intoto.jsonl';
+        var dot = base.lastIndexOf('.');
+        if (dot <= 0 || dot === base.length - 1) return '';
+        var ext = base.slice(dot + 1).toLowerCase();
+        if (ext === 'gz' || ext === 'xz' || ext === 'bz2' || ext === 'zst' || ext === 'lz' || ext === 'lzma' || ext === 'lz4') {
+            var head = base.slice(0, dot);
+            var prev = head.lastIndexOf('.');
+            var prevExt = prev > 0 ? head.slice(prev + 1).toLowerCase() : '';
+            if (prevExt === 'tar') return 'tar.' + ext;
+        }
+        // 版本号里的点（如 app-1.2.3）和后缀里不允许的字符都不算扩展名，避免把 "1.2.3-LICENSE" 误判成后缀。
+        if (!/^[a-z0-9]{1,12}$/.test(ext) || /^[0-9]+$/.test(ext)) return '';
+        return ext;
+    }
+
+    function assetCategoryOf(name, ext) {
+        var lower = String(name || '').toLowerCase();
+        if ((ext === 'zip' || ext === 'tar.gz' || ext === 'tgz' || ext === 'tar.xz' || ext === 'tar.bz2') && SOURCE_ASSET_RE.test(lower)) {
+            return '源码';
+        }
+        if (ext === 'tar.gz' || ext === 'tgz' || ext === 'tar.xz' || ext === 'tar.bz2' || ext === 'tar.zst') return '压缩包';
+        if (ASSET_EXT_CATEGORY[ext]) return ASSET_EXT_CATEGORY[ext];
+        return '其他文件';
+    }
+
+    // 同一分类内按后缀聚合，再按原文件名排序；分组和行序保持稳定，翻页追加时不会跳位。
+    function groupAssets(assets) {
+        var groups = [];
+        ASSET_RULES.forEach(function (rule) {
+            groups.push({ cat: rule.cat, items: [], exts: [] });
+        });
+        var byCat = {};
+        groups.forEach(function (group) { byCat[group.cat] = group; });
+        assets.forEach(function (asset) {
+            var ext = assetExtension(asset.name);
+            var cat = assetCategoryOf(asset.name, ext);
+            var group = byCat[cat] || byCat['其他文件'];
+            if (group.exts.indexOf(ext) === -1) group.exts.push(ext);
+            group.items.push({ asset: asset, ext: ext });
+        });
+        groups.forEach(function (group) {
+            group.items.sort(function (a, b) {
+                var ai = group.exts.indexOf(a.ext);
+                var bi = group.exts.indexOf(b.ext);
+                if (ai !== bi) return ai - bi;
+                var an = String(a.asset.name || '').toLowerCase();
+                var bn = String(b.asset.name || '').toLowerCase();
+                if (an < bn) return -1;
+                if (an > bn) return 1;
+                return 0;
+            });
+            group.counts = group.exts.map(function (ext) {
+                var count = 0;
+                group.items.forEach(function (entry) { if (entry.ext === ext) count++; });
+                return { ext: ext, count: count };
+            });
+        });
+        return groups.filter(function (group) { return group.items.length > 0; });
+    }
+
+    function renderAssetRow(asset, ext, iconKey) {
+        var row = el('a', 'asset-row');
+        row.href = proxyUrl(asset.browser_download_url || '');
+        row.title = asset.name;
+        if (ext) row.setAttribute('data-ext', 'ext-' + ext.replace(/[^a-z0-9]+/g, '-'));
+
+        var icon = el('span', 'asset-icon');
+        icon.innerHTML = ASSET_ICONS[iconKey] || ASSET_ICONS.other;
+        row.appendChild(icon);
+
+        var info = el('span', 'asset-info');
+        var rawName = String(asset.name);
+        var cut = ext ? rawName.length - ext.length - 1 : rawName.length;
+        var base = cut > 0 ? rawName.slice(0, cut) : rawName;
+        var suffix = cut > 0 && ext ? rawName.slice(cut) : '';
+        var name = el('span', 'asset-name');
+        name.appendChild(el('span', 'asset-base', base));
+        if (suffix) name.appendChild(el('span', 'asset-ext', suffix));
+        info.appendChild(name);
+        var size = formatSize(asset.size);
+        if (size) info.appendChild(el('span', 'asset-size', size));
+        row.appendChild(info);
+
+        if (ext) row.appendChild(el('span', 'asset-type', '.' + ext));
+        var download = el('span', 'asset-download');
+        download.innerHTML = ASSET_DOWNLOAD_ICON;
+        row.appendChild(download);
+        return row;
+    }
     var ASSET_DOWNLOAD_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8m0 0L5 7.5M8 10.5l3-3M3.5 13.5h9"/></svg>';
 
     var toggle = document.getElementById('releaseModeToggle');
@@ -1081,28 +1218,67 @@ function releaseModeClient() {
             head.appendChild(el('span', 'release-assets-summary', summary));
             section.appendChild(head);
 
-            var grid = el('div', 'asset-grid');
-            assets.forEach(function (asset) {
-                var row = el('a', 'asset-row');
-                row.href = proxyUrl(asset.browser_download_url || '');
-                row.title = asset.name;
-
-                var icon = el('span', 'asset-icon');
-                icon.innerHTML = ASSET_FILE_ICON;
-                row.appendChild(icon);
-
-                var info = el('span', 'asset-info');
-                info.appendChild(el('span', 'asset-name', asset.name));
-                var size = formatSize(asset.size);
-                if (size) info.appendChild(el('span', 'asset-size', size));
-                row.appendChild(info);
-
-                var download = el('span', 'asset-download');
-                download.innerHTML = ASSET_DOWNLOAD_ICON;
-                row.appendChild(download);
-                grid.appendChild(row);
-            });
-            section.appendChild(grid);
+            var groups = groupAssets(assets);
+            if (groups.length > 1) {
+                var tabs = el('div', 'asset-tabs');
+                tabs.setAttribute('role', 'group');
+                tabs.setAttribute('aria-label', '按文件类型筛选');
+                var current = 'all';
+                var entries = [{ key: 'all', label: '全部', count: assets.length, title: '显示全部文件' }];
+                groups.forEach(function (group) {
+                    entries.push({
+                        key: group.cat,
+                        label: group.cat,
+                        count: group.items.length,
+                        title: group.counts.map(function (item) { return (item.ext ? '.' + item.ext : '无后缀') + ' × ' + item.count; }).join('，')
+                    });
+                });
+                var buttons = [];
+                var groupNodes = [];
+                var applyFilter = function (key) {
+                    current = key;
+                    buttons.forEach(function (button) {
+                        var pressed = button.getAttribute('data-cat') === key;
+                        button.classList.toggle('is-active', pressed);
+                        button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+                    });
+                    groupNodes.forEach(function (node) {
+                        node.hidden = key !== 'all' && node.getAttribute('data-cat') !== key;
+                    });
+                };
+                entries.forEach(function (entry) {
+                    var tab = el('button', 'asset-tab');
+                    tab.type = 'button';
+                    tab.title = entry.title;
+                    tab.setAttribute('data-cat', entry.key);
+                    tab.appendChild(el('span', 'asset-tab-label', entry.label));
+                    tab.appendChild(el('span', 'asset-tab-count', String(entry.count)));
+                    tab.addEventListener('click', function () { applyFilter(entry.key); });
+                    buttons.push(tab);
+                    tabs.appendChild(tab);
+                });
+                section.appendChild(tabs);
+                groups.forEach(function (group) {
+                    var groupNode = el('div', 'asset-group');
+                    groupNode.setAttribute('data-cat', group.cat);
+                    groupNode.appendChild(el('div', 'asset-group-title', group.cat));
+                    var list = el('div', 'asset-list');
+                    group.items.forEach(function (entry) {
+                        list.appendChild(renderAssetRow(entry.asset, entry.ext, ASSET_CATEGORY_ICONS[group.cat]));
+                    });
+                    groupNode.appendChild(list);
+                    groupNodes.push(groupNode);
+                    section.appendChild(groupNode);
+                });
+                applyFilter(current);
+            } else {
+                var plainList = el('div', 'asset-list');
+                var plainIcon = ASSET_CATEGORY_ICONS[groups[0].cat];
+                groups[0].items.forEach(function (entry) {
+                    plainList.appendChild(renderAssetRow(entry.asset, entry.ext, plainIcon));
+                });
+                section.appendChild(plainList);
+            }
             wrap.appendChild(section);
         }
         return wrap;
@@ -2195,32 +2371,85 @@ html[data-theme="light"] .badge-pre { color: #9a6700; }
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
-.asset-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+.asset-tabs {
+    display: flex;
+    flex-wrap: wrap;
     gap: 6px;
+    margin-bottom: 10px;
+}
+.asset-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px 3px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 0.72rem;
+    line-height: 1.5;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.asset-tab:hover { border-color: var(--border-strong); color: var(--text); }
+.asset-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.asset-tab.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.asset-tab-count {
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--text-faint);
+    font-size: 0.66rem;
+    font-variant-numeric: tabular-nums;
+}
+.asset-tab.is-active .asset-tab-count { background: var(--accent); color: var(--bg); }
+.asset-group + .asset-group { margin-top: 12px; }
+.asset-group[hidden] { display: none; }
+.asset-group-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 5px;
+    color: var(--text-dim);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+.asset-group-title::after {
+    content: '';
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--border);
+}
+.asset-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
 }
 .asset-row {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
+    width: 100%;
     min-width: 0;
-    min-height: 44px;
-    padding: 5px 8px;
+    min-height: 42px;
+    padding: 6px 9px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 9px;
     background: var(--surface-2);
     color: var(--text);
     transition: border-color 0.15s ease, background 0.15s ease;
 }
 .asset-row:hover { border-color: var(--border-strong); background: var(--surface-3); color: var(--text); }
+.asset-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .asset-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 26px;
-    height: 26px;
+    width: 27px;
+    height: 27px;
     border-radius: 7px;
     background: var(--surface-3);
     color: var(--text-dim);
@@ -2233,23 +2462,136 @@ html[data-theme="light"] .badge-pre { color: #9a6700; }
     flex-direction: column;
     flex: 1 1 auto;
     min-width: 0;
-    line-height: 1.35;
+    line-height: 1.4;
 }
 .asset-name {
-    overflow: hidden;
     color: var(--text);
+    font-family: var(--font-mono);
     font-size: 0.77rem;
     font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
+.asset-base { color: var(--text); }
+.asset-ext { color: var(--accent); font-weight: 600; }
 .asset-size {
     margin-top: 1px;
     color: var(--text-faint);
-    font-size: 0.7rem;
+    font-size: 0.69rem;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
+.asset-type {
+    flex: none;
+    align-self: center;
+    max-width: 110px;
+    padding: 1px 7px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    line-height: 1.7;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.asset-row[data-ext~="ext-exe"] .asset-type,
+.asset-row[data-ext~="ext-msi"] .asset-type,
+.asset-row[data-ext~="ext-msix"] .asset-type,
+.asset-row[data-ext~="ext-msixbundle"] .asset-type,
+.asset-row[data-ext~="ext-appx"] .asset-type,
+.asset-row[data-ext~="ext-appxbundle"] .asset-type { color: #58a6ff; border-color: rgba(88, 166, 255, 0.4); }
+.asset-row[data-ext~="ext-dmg"] .asset-type,
+.asset-row[data-ext~="ext-pkg"] .asset-type,
+.asset-row[data-ext~="ext-mpkg"] .asset-type { color: #bc8cff; border-color: rgba(188, 140, 255, 0.4); }
+.asset-row[data-ext~="ext-deb"] .asset-type,
+.asset-row[data-ext~="ext-rpm"] .asset-type,
+.asset-row[data-ext~="ext-appimage"] .asset-type,
+.asset-row[data-ext~="ext-snap"] .asset-type,
+.asset-row[data-ext~="ext-flatpak"] .asset-type,
+.asset-row[data-ext~="ext-nupkg"] .asset-type,
+.asset-row[data-ext~="ext-apk"] .asset-type,
+.asset-row[data-ext~="ext-aab"] .asset-type,
+.asset-row[data-ext~="ext-ipa"] .asset-type { color: #3fb950; border-color: rgba(63, 185, 80, 0.4); }
+.asset-row[data-ext~="ext-zip"] .asset-type,
+.asset-row[data-ext~="ext-tar-gz"] .asset-type,
+.asset-row[data-ext~="ext-tgz"] .asset-type,
+.asset-row[data-ext~="ext-tar-xz"] .asset-type,
+.asset-row[data-ext~="ext-tar-bz2"] .asset-type,
+.asset-row[data-ext~="ext-tar-zst"] .asset-type,
+.asset-row[data-ext~="ext-tar"] .asset-type,
+.asset-row[data-ext~="ext-gz"] .asset-type,
+.asset-row[data-ext~="ext-bz2"] .asset-type,
+.asset-row[data-ext~="ext-xz"] .asset-type,
+.asset-row[data-ext~="ext-zst"] .asset-type,
+.asset-row[data-ext~="ext-lz"] .asset-type,
+.asset-row[data-ext~="ext-lzma"] .asset-type,
+.asset-row[data-ext~="ext-lz4"] .asset-type,
+.asset-row[data-ext~="ext-cab"] .asset-type,
+.asset-row[data-ext~="ext-7z"] .asset-type,
+.asset-row[data-ext~="ext-rar"] .asset-type { color: #d29922; border-color: rgba(210, 153, 34, 0.4); }
+.asset-row[data-ext~="ext-sha256"] .asset-type,
+.asset-row[data-ext~="ext-sha512"] .asset-type,
+.asset-row[data-ext~="ext-sha1"] .asset-type,
+.asset-row[data-ext~="ext-md5"] .asset-type,
+.asset-row[data-ext~="ext-sig"] .asset-type,
+.asset-row[data-ext~="ext-asc"] .asset-type,
+.asset-row[data-ext~="ext-pem"] .asset-type,
+.asset-row[data-ext~="ext-crt"] .asset-type,
+.asset-row[data-ext~="ext-cer"] .asset-type,
+.asset-row[data-ext~="ext-sbom"] .asset-type,
+.asset-row[data-ext~="ext-intoto-jsonl"] .asset-type,
+.asset-row[data-ext~="ext-blockmap"] .asset-type { color: #39c5cf; border-color: rgba(57, 197, 207, 0.4); }
+html[data-theme="light"] .asset-row[data-ext~="ext-exe"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-msi"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-msix"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-msixbundle"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-appx"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-appxbundle"] .asset-type { color: #0969da; border-color: rgba(9, 105, 218, 0.35); }
+html[data-theme="light"] .asset-row[data-ext~="ext-dmg"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-pkg"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-mpkg"] .asset-type { color: #8250df; border-color: rgba(130, 80, 223, 0.35); }
+html[data-theme="light"] .asset-row[data-ext~="ext-deb"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-rpm"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-appimage"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-snap"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-flatpak"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-nupkg"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-apk"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-aab"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-ipa"] .asset-type { color: #1a7f37; border-color: rgba(26, 127, 55, 0.35); }
+html[data-theme="light"] .asset-row[data-ext~="ext-zip"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-tar-gz"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-tgz"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-tar-xz"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-tar-bz2"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-tar-zst"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-tar"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-gz"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-bz2"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-xz"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-zst"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-lz"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-lzma"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-lz4"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-cab"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-7z"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-rar"] .asset-type { color: #9a6700; border-color: rgba(154, 103, 0, 0.35); }
+html[data-theme="light"] .asset-row[data-ext~="ext-sha256"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-sha512"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-sha1"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-md5"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-sig"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-asc"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-pem"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-crt"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-cer"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-sbom"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-intoto-jsonl"] .asset-type,
+html[data-theme="light"] .asset-row[data-ext~="ext-blockmap"] .asset-type { color: #1b7c83; border-color: rgba(27, 124, 131, 0.35); }
 .asset-download {
     display: inline-flex;
     flex: none;
