@@ -92,7 +92,7 @@
 
 - 想整体关掉这个能力，把 `CONFIG.ARTIFACT_DOWNLOAD_ENABLED` 设为 `false`：artifact zip 请求直接返回 `403`，不转发上游。
 - artifact 下载响应标 `BYPASS-API` + `no-store`，不写入本项目 Cache API；回源 `fetch` 层是否另行缓存见下方“缓存与限流”的说明。
-- 32 MB 大文件策略（`CONFIG.CACHE_MAX_SIZE` / `CONFIG.LARGE_CACHE_TTL`，超过阈值的响应标 `STREAM-LARGE`）**只作用于非 `api.github.com` 的静态下载路径**，例如 Releases 附件、Archive 包、raw 文件。artifact zip 的请求恒为 `api.github.com`，在 API 分支就已返回，标记是 `BYPASS-API`，**不会**出现 `STREAM-LARGE`，所以 32 MB 这个阈值不影响 artifact 的下载行为。
+- 8 MB 大文件策略（`CONFIG.CACHE_MAX_SIZE` / `CONFIG.LARGE_CACHE_TTL`，超过阈值的响应标 `STREAM-LARGE`）**只作用于非 `api.github.com` 的静态下载路径**，例如 Releases 附件、Archive 包、raw 文件。artifact zip 的请求恒为 `api.github.com`，在 API 分支就已返回，标记是 `BYPASS-API`，**不会**出现 `STREAM-LARGE`，所以 8 MB 这个阈值不影响 artifact 的下载行为。
 - 重定向到 `*.blob.core.windows.net` 的下载链接只在 query 里带 SAS 签名，**不带** `Authorization`。该头在跟随 302 时会重新按目标域名剥离，不会随重定向泄漏给 Azure 或其他下载域。
 
 ## 页面反代与 codeload 路由
@@ -108,9 +108,9 @@
 - 缓存键带完整查询参数（此前只取 pathname，导致 `?per_page=6` 与 `?per_page=2` 撞成同一个键、翻页与每页条数全部失效）。静态下载链接的签名参数仍由 `buildCacheKey` 内部清空，不会制造垃圾条目。缓存键最前面还带一个明文版本号（`CACHE_VERSION`，当前为 2，键形如 `https://cache.key.v2/{host}/{path}?{query}`）：以后要改缓存语义（比如再调 TTL 策略），把它 +1 后新请求不再命中本项目 Cache API 的旧键；旧条目仍会在各机房按 TTL 过期，不会立即删除，也不影响浏览器缓存或回源 `fetch` 缓存（若存在）。
 - 命中缓存时，返回头使用当前配置重写的 API `Cache-Control`，不信任条目里存的旧值；但这只影响返回给客户端的头，不会缩短已写入 Cache API 条目的剩余寿命。要提前失效需递增 `CACHE_VERSION` 或等待 TTL。
 - **可变 ref 的 raw 路径只缓存 300 秒**（`CONFIG.MUTABLE_REF_TTL`）。`raw.githubusercontent.com/{owner}/{repo}/{ref}/...` 里的 ref 若是分支名、`HEAD` 或短 sha，内容随时会变；用默认 7 天会把旧文件锁死在 CDN 上——插件市场按 `HEAD` 取 manifest，7 天缓存会让用户发版后仍看到旧的版本号。所以这类请求回源时传入 300 秒的 `cacheTtlByStatus`，响应头 `Cache-Control` 也设为 300 秒，命中缓存时返回头按当前配置重写为 300 秒；这不改变旧 Cache API 条目的剩余寿命，回源层是否按该 TTL 缓存也需实测。40 位 sha 与 `v1.2.3` 这类 tag 指向固定内容，仍按 7 天（`CONFIG.CACHE_TTL`）；archive 包、codeload 下载与大文件策略同样不受影响。
-- **带 `no-cache` / `no-store` / `Pragma: no-cache` 的请求只在可变 ref 的 raw 路径上穿透本项目 Cache API**：这类请求跳过缓存查询直接回源，重新取到的内容仍会写回本项目 Cache API；正常大小的文件回源时标 `x-cache-status: MISS-REFRESH`（超过 32 MB 的大文件仍是 `STREAM-LARGE`，本来就不进缓存）。其他静态路径（Release 附件、archive 包、固定 sha 的 raw 文件、`/tree/` 页面等）即使带强刷头也照常命中本项目 Cache API——否则任何人加一个请求头就能无限消耗回源额度。这些路径没有强制刷新本项目 Cache API 的手段，只能等各自的 TTL 过期（默认 7 天）。
-- 其他 GitHub 静态资源仍按原策略缓存，但**只缓存 32 MB 以内的响应**（`CONFIG.CACHE_MAX_SIZE`）。更大的文件直接流式回源，不写入本项目 Cache API：响应体 `tee()` 的两支共享背压，写缓存那一支慢会拖住发给客户端的那一支，大文件下载会被限速。这类响应头带 `x-cache-status: STREAM-LARGE`，可据此确认走的是直通路径。
-- 超过 32 MB 的响应虽不写入本项目 Cache API，但会补一个 `Cache-Control: public, max-age=86400`（`CONFIG.LARGE_CACHE_TTL`）交给浏览器；如果浏览器复用本地缓存且不发请求，同一个文件重复下载可不必再经过 Worker。GitHub 的下载源是否发送 `Cache-Control` 需以实际响应头为准；若上游未提供有效缓存头，浏览器可能每次都会重新拉。
+- **带 `no-cache` / `no-store` / `Pragma: no-cache` 的请求只在可变 ref 的 raw 路径上穿透本项目 Cache API**：这类请求跳过缓存查询直接回源，重新取到的内容仍会写回本项目 Cache API；正常大小的文件回源时标 `x-cache-status: MISS-REFRESH`（超过 8 MB 的大文件仍是 `STREAM-LARGE`，本来就不进缓存）。其他静态路径（Release 附件、archive 包、固定 sha 的 raw 文件、`/tree/` 页面等）即使带强刷头也照常命中本项目 Cache API——否则任何人加一个请求头就能无限消耗回源额度。这些路径没有强制刷新本项目 Cache API 的手段，只能等各自的 TTL 过期（默认 7 天）。
+- 其他 GitHub 静态资源仍按原策略缓存，但**只缓存 8 MB 以内的响应**（`CONFIG.CACHE_MAX_SIZE`）。更大的文件直接流式回源，不写入本项目 Cache API：响应体 `tee()` 的两支共享背压，写缓存那一支慢会拖住发给客户端的那一支，大文件下载会被限速。这类响应头带 `x-cache-status: STREAM-LARGE`，可据此确认走的是直通路径。
+- 超过 8 MB 的响应虽不写入本项目 Cache API，但会补一个 `Cache-Control: public, max-age=86400`（`CONFIG.LARGE_CACHE_TTL`）交给浏览器；如果浏览器复用本地缓存且不发请求，同一个文件重复下载可不必再经过 Worker。GitHub 的下载源是否发送 `Cache-Control` 需以实际响应头为准；若上游未提供有效缓存头，浏览器可能每次都会重新拉。
 - 未配置 Token 时，GitHub 匿名 API 额度按来源 IP 计算，通常为 60 次/小时；在 Worker 里配置 `GITHUB_TOKEN` 后，仅 Release 列表和 artifact zip 的 `GET`/`HEAD` 回源按该 Token 提升到 5,000 次/小时（GitHub PAT 配额，不是 Cloudflare Workers 额度），其他匿名 API 请求仍按匿名额度计算，见上一节。
 - 额度耗尽时 GitHub 返回 `403` 或 `429`，并附带 `x-ratelimit-remaining: 0` 与 `x-ratelimit-reset`（本代理原样透传）。页面只在 `x-ratelimit-remaining` 确实为 `0` 时提示「额度已用尽 + 恢复时间」；403 但仍有额度时，提示的是「仓库被禁用 / 触发二级限流 / 不允许匿名访问」这类真实原因，不再一律归咎于额度。
 - 代理请求中，`Authorization` 头只会转发给 `api.github.com`；其他目标（包括 GitHub 的 CDN、Azure 下载域）会移除该头。跟随 302 重定向时每一跳都会重新按目标域名判断一次，不会因为源站是 `api.github.com` 就把 Token 带到跳转后的域名。调用方未带该头且 Worker 配置了 `GITHUB_TOKEN` 时，只有 Release 列表和 artifact zip 的 `GET`/`HEAD` 由 Worker 补上，调用方自带的 Token 优先级更高；其他匿名 API 路径不会使用部署方 Token。目标 URL 和重定向目标只接受 HTTPS；显式 `http://` 会在回源前返回 400，不会发送 Token。

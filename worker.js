@@ -12,7 +12,7 @@ const CONFIG = {
     MUTABLE_REF_TTL: 300,
     // 超过此大小不写边缘缓存。响应体 tee 的两支共享背压，写缓存那一支慢会
     // 拖住发给客户端的那一支，大文件下载会因此被限速（实测尤以 Release 资产明显）。
-    CACHE_MAX_SIZE: 16 * 1024 * 1024,
+    CACHE_MAX_SIZE: 8 * 1024 * 1024,
     RATE_LIMIT_WINDOW: 30,
     // 只统计回源请求（缓存命中不计数），约 10 req/s/IP。
     RATE_LIMIT_MAX: 300,
